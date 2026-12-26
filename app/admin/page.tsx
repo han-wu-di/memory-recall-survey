@@ -1,10 +1,10 @@
 "use client"
 import {useState,useEffect} from "react"
 type Group={arm:string,n:number,eligible:number,flagged:number,first:number|null,extra:number|null,mistakes:number|null,categories:number|null}
-type Report={legacy:number,paused:boolean,quota:number,n:number,open:boolean,groups:Group[],updated:number}
+type Report={two:number,legacy:number,paused:boolean,quota:number,n:number,open:boolean,groups:Group[],updated:number}
 export default function Admin(){
  const [which,choose]=useState('formal'),[info,report]=useState<Report|null>(null),[msg,tell]=useState(''),[quota,limit]=useState(''),[auth,code]=useState(0),[busy,setBusy]=useState(true),[url,link]=useState(''),[copied,copy]=useState(false)
- async function download(version=2) {
+ async function download(version=3) {
    setBusy(true);tell('')
    try {
      const response=await fetch('/api/export?cohort='+which+'&version='+version,{cache:'no-store'})
@@ -45,7 +45,7 @@ export default function Admin(){
    {info&&<>
     <nav aria-label="答卷类型">{['formal','pilot'].map((k,i)=><button key={k} disabled={busy} aria-pressed={which===k} onClick={()=>{if(which!==k){report(null);setBusy(true);choose(k)}}}>{i?'预测试':'正式问卷'}</button>)}</nav>
     <div className="summary">
-      <div><div className="note">{pilot?'预测试':'正式问卷'} · 10 词 · {info.paused?'已暂停':info.open?'正在收卷':'已收满'}</div>
+      <div><div className="note">{pilot?'预测试':'正式问卷'} · 10 词 · 3 道口算 · {info.paused?'已暂停':info.open?'正在收卷':'已收满'}</div>
       <strong>{info.n}</strong> / {info.quota} 份完整提交</div>
       <button className="primary" disabled={busy} onClick={()=>download()}>导出{pilot?'预测试':'正式'} Excel</button>
     </div>
@@ -55,8 +55,14 @@ export default function Admin(){
        <tr key={key} className={key==='extra'?'highlight':''}><th scope="row">{title}</th>{info.groups.map(g=><td key={g.arm}>{g[key]??'—'}</td>)}</tr>)}
     </tbody></table>
     <p className="note">上次刷新 {new Date(info.updated).toLocaleString('zh-CN',{hour12:false})}。导出含分组汇总、原始回答、计分明细和填写说明。</p>
-    {info.legacy>0&&<section><h2>旧版答卷</h2><p>另有 {info.legacy} 份 16 词版答卷，单独保存，不计入以上统计和收卷目标。</p>
-    <button disabled={busy} className="secondary" onClick={()=>download(1)}>导出旧版 Excel</button></section>}
+    {(info.two>0||info.legacy>0)&&<section>
+      <h2>历史答卷</h2>
+      <p className="note">各版本单独保存，历史答卷不计入本轮统计和收卷目标。</p>
+      <div className="share">
+       {info.two>0&&<button type="button" className="secondary" disabled={busy} onClick={()=>download(2)}>导出 10 词 2 题版（{info.two} 份）</button>}
+       {info.legacy>0&&<button type="button" className="secondary" disabled={busy} onClick={()=>download(1)}>导出 16 词版（{info.legacy} 份）</button>}
+      </div>
+    </section>}
     <h2>分享{pilot?'预测试':'正式'}填写链接</h2>
     <div className="share"><input aria-label="填写链接" readOnly value={url} onFocus={e=>e.target.select()}/><button className="secondary" onClick={async()=>{try{await navigator.clipboard.writeText(url);copy(true)}catch{tell('请选中输入框中的链接并复制。')}}}>{copied?'已复制':'复制链接'}</button></div>
     <p className="note">{pilot?'预测试单独回收，参加后请勿再做正式问卷。':'仅转发这里的填写链接。试做过的人请勿参加。'}</p>

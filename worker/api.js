@@ -1,15 +1,21 @@
-import material from './material.json'
-import original from './original.json'
+import {CURRENT, protocol} from './protocol.js'
 import content from '../app/content.json'
 import {score} from './score.js'
 import {workbook} from './xlsx.js'
 
+const material=protocol(CURRENT)
+const orders=['AABB','ABAB','ABBA','BAAB','BABA','BBAA']
+function block(){
+ let n
+ do { n=crypto.getRandomValues(new Uint8Array(1))[0] } while(n>=252)
+ return orders[n%orders.length]
+}
 const headers={'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex'}
 const json=(data,status=200,more={})=>Response.json(data,{status,headers:{...headers,...more}})
 const error=(message,status=400)=>json({error:message},status)
 const completeCookie=cohort=>'recall_'+cohort+'=1; Path=/; Max-Age=5184000; HttpOnly; Secure; SameSite=Lax'
 const isDone=req=>/(?:^|;\s*)recall_(formal|pilot)=1(?:;|$)/.test(req.headers.get('cookie')||'')
-const settingsSQL="SELECT COALESCE((SELECT paused FROM settings WHERE cohort=?1),0) AS paused, COALESCE((SELECT quota FROM settings WHERE cohort=?1),CASE WHEN ?1='formal' THEN 60 ELSE 10 END) AS quota, (SELECT count(*) FROM responses WHERE submitted IS NOT NULL AND cohort=?1 AND version=2) AS n"
+const settingsSQL="SELECT COALESCE((SELECT paused FROM settings WHERE cohort=?1),0) AS paused, COALESCE((SELECT quota FROM settings WHERE cohort=?1),CASE WHEN ?1='formal' THEN 60 ELSE 10 END) AS quota, (SELECT count(*) FROM responses WHERE submitted IS NOT NULL AND cohort=?1 AND version="+CURRENT+") AS n"
 async function state(db,cohort) {
  const {paused,quota,n}=await db.prepare(settingsSQL).bind(cohort).first()
  return {paused:!!paused,quota,n,open:!paused&&n<quota}
@@ -17,18 +23,19 @@ async function state(db,cohort) {
 const unavailable='本轮收卷已暂停或已达到计划份数。感谢你的关注。'
 const expired='本次作答已超时或失效，未保存为正式答卷。'
 function parseAnswers(x,version) {
- const spec=version===1?original:content
+ const spec=protocol(version)
  const list=(v,n,ok)=>Array.isArray(v)&&v.length===n&&v.every(ok)
  if(!list(x.q,4,(v,i)=>typeof v==='string'&&content.check[i].slice(1).some((_,j)=>v===String(j))))return null
  if(!list(x.math,spec.math.length,v=>['','对','错'].includes(v))||typeof x.hidden!=='boolean')return null
  const turns=version===1?spec.secs.map(()=>'auto'):x.turns
  if(!list(turns,4,t=>t==='auto'||t==='manual'))return null
+ if(version===CURRENT && turns[1]==='manual' && x.math.some(a=>!a))return null
  if(!list(x.times,4,(ms,i)=>Number.isInteger(ms)&&ms>=0&&ms<10800000&&
     (turns[i]==='manual'?ms<=spec.secs[i]*1000:ms>=spec.secs[i]*1000-200)))return null
  if(![x.raw1,x.raw2].every(s=>typeof s==='string'&&s.length<=360&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/u.test(s)))return null
  return {raw1:x.raw1.trim(),raw2:x.raw2.trim(),q:x.q,math:x.math,times:x.times,turns,hidden:x.hidden}
 }
-export async function results(db,cohort,version=2) {
+export async function results(db,cohort,version=CURRENT) {
  const all=[]
  let lastRow=0
  // Keep each read below D1's per-response size limit.
@@ -46,11 +53,11 @@ export async function results(db,cohort,version=2) {
 // The comparison is computed after the save, and never stored with research data.
 async function receipt(db,cohort,row) {
  const body={ok:true}
- if(row.version===2) {
+ if(row.version>=2) {
    try {
      const own=score({...JSON.parse(row.payload),arm:row.arm,version:row.version})
      const total=own.a.length+own.newly.length
-     const previous=(await results(db,cohort,2)).filter(r=>r.submitted<row.submitted)
+     const previous=(await results(db,cohort,row.version)).filter(r=>r.submitted<row.submitted)
      const lower=previous.filter(r=>r.a.length+r.newly.length<total).length
      // Nonempty comparisons count ties in the denominator only. null means first.
      body.surpassed=previous.length?Math.floor(100*lower/previous.length):null
@@ -88,16 +95,23 @@ export async function handle(req,env) {
   }
   const now=Date.now()
   if(path==='/api/start'&&post) {
-    if(x.version!==2)return error('问卷已简化，请刷新页面后重新开始。',409)
+    if(x.version!==CURRENT)return error('问卷已更新，请刷新页面后重新开始。',409)
     if(x.consent!==true)return error('需要自愿同意')
     if(isDone(req))return error('此浏览器已完成过本实验，请勿重复参加。',409)
     if(!(await state(db,cohort)).open)return error(unavailable,409)
-    const token=crypto.randomUUID(), arm=(crypto.getRandomValues(new Uint8Array(1))[0]&1)?'A':'B'
-    // No demographic, account, IP address or text fields in a pending session.
+    const token=crypto.randomUUID()
+    // D1 batches are transactional. Separate queues by cohort and consume one
+    // slot per start, even if that participant later exits or times out.
     await db.batch([
       db.prepare('DELETE FROM responses WHERE submitted IS NULL AND started<?').bind(now-10800000),
-      db.prepare('INSERT INTO responses(token,cohort,arm,started,version) VALUES(?,?,?,?,2)').bind(token,cohort,arm,now)
+      db.prepare(`INSERT INTO assignment_blocks(cohort,remaining) VALUES(?,?)
+        ON CONFLICT(cohort) DO UPDATE SET remaining=CASE
+         WHEN length(assignment_blocks.remaining)=1 THEN excluded.remaining
+         ELSE substr(assignment_blocks.remaining,2) END`).bind(cohort,block()),
+      db.prepare(`INSERT INTO responses(token,cohort,arm,started,version)
+        SELECT ?,cohort,substr(remaining,1,1),?,? FROM assignment_blocks WHERE cohort=?`).bind(token,now,CURRENT,cohort)
     ])
+    const {arm}=await db.prepare('SELECT arm FROM responses WHERE token=?').bind(token).first()
     return json({token,words:material.words,cues:arm==='B'?Object.keys(material.cats):[]})
   }
   if((path==='/api/submit'||path==='/api/exit')&&post) {
@@ -118,7 +132,7 @@ export async function handle(req,env) {
     if(now-item.started>10800000)return error(expired,410)
     // Quota, pause and idempotency are enforced by one atomic update.
     const saved=JSON.stringify(payload)
-    const changed=await db.prepare('UPDATE responses SET submitted=?2,payload=?3 WHERE token=?4 AND cohort=?1 AND submitted IS NULL AND EXISTS (SELECT 1 FROM ('+settingsSQL+') AS s WHERE s.paused=0 AND (responses.version=1 OR s.n<s.quota))').bind(cohort,now,saved,x.token).run()
+    const changed=await db.prepare('UPDATE responses SET submitted=?2,payload=?3 WHERE token=?4 AND cohort=?1 AND submitted IS NULL AND EXISTS (SELECT 1 FROM ('+settingsSQL+') AS s WHERE s.paused=0 AND (responses.version<'+CURRENT+' OR s.n<s.quota))').bind(cohort,now,saved,x.token).run()
     if(changed.meta.changes===1)return receipt(db,cohort,{...item,submitted:now,payload:saved})
     const existing=await find()
     if(existing?.submitted)return receipt(db,cohort,existing)
@@ -132,16 +146,18 @@ export async function handle(req,env) {
     if(!Number.isInteger(x.quota)||x.quota<1||x.quota>2000||typeof x.paused!=='boolean')return error('目标份数请输入 1 至 2000 的整数。')
     await db.prepare('INSERT INTO settings(cohort,paused,quota) VALUES(?,?,?) ON CONFLICT(cohort) DO UPDATE SET paused=excluded.paused,quota=excluded.quota').bind(cohort,Number(x.paused),x.quota).run()
   } else if(post)return error('不支持此操作',405)
-  const version=path==='/api/export'&&url.searchParams.get('version')==='1'?1:2
+  const requested=path==='/api/export'?url.searchParams.get('version'):null
+  if(requested!==null&&!['1','2',String(CURRENT)].includes(requested))return error('无效问卷版本')
+  const version=requested===null?CURRENT:Number(requested)
   const rows=await results(db,cohort,version), groups=stats(rows)
   if(path==='/api/export'){
     const bytes=workbook(rows,groups,cohort,now,version)
     const date=new Date(now+8*3600000).toISOString().slice(0,10)
-    const name=(cohort==='pilot'?'预测试':'正式问卷')+(version===1?'-原16词-':'-10词-')+rows.length+'份-'+date+'.xlsx'
+    const name=(cohort==='pilot'?'预测试':'正式问卷')+(version===1?'-原16词-':version===2?'-10词2题-':'-10词3题-')+rows.length+'份-'+date+'.xlsx'
     return new Response(bytes,{headers:{...headers,'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':"attachment; filename=\"word-recall-"+cohort+".xlsx\"; filename*=UTF-8''"+encodeURIComponent(name)}})
   }
-  const old=await db.prepare('SELECT count(*) AS n FROM responses WHERE cohort=? AND submitted IS NOT NULL AND version=1').bind(cohort).first()
-  return json({...await state(db,cohort),groups,legacy:old.n,updated:now})
+  const old=await db.prepare('SELECT count(CASE WHEN version=1 THEN 1 END) AS legacy, count(CASE WHEN version=2 THEN 1 END) AS two FROM responses WHERE cohort=? AND submitted IS NOT NULL AND version<?').bind(cohort,CURRENT).first()
+  return json({...await state(db,cohort),groups,legacy:old.legacy,two:old.two,updated:now})
  } catch {
   return error('暂时无法连接收卷服务，请稍后重试。',503)
  }

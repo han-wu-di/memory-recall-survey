@@ -2,12 +2,16 @@
 import {DatabaseSync} from 'node:sqlite'
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs'
 import assert from 'node:assert/strict'
+import {score} from '../worker/score.js'
 import {handle} from '../worker/api.js'
 const sqlite=new DatabaseSync(':memory:')
 sqlite.exec(readFileSync('drizzle/0000_responses.sql','utf8'))
 const originalID=crypto.randomUUID()
 sqlite.prepare('INSERT INTO responses(token,cohort,arm,started) VALUES (?,?,?,?)').run(originalID,'formal','A',Date.now()-160000)
 sqlite.exec(readFileSync('drizzle/0001_version.sql','utf8'))
+const twoID=crypto.randomUUID()
+sqlite.prepare('INSERT INTO responses(token,cohort,arm,started,version) VALUES (?,?,?,?,2)').run(twoID,'formal','B',Date.now()-60000)
+sqlite.exec(readFileSync('drizzle/0002_assignment_blocks.sql','utf8'))
 const DB={
  prepare(sql) {
    const st=sqlite.prepare(sql)
@@ -26,15 +30,46 @@ const req=(path,body,headers={})=>handle(new Request("https://local.test/api/"+p
  body:body?JSON.stringify(body):undefined
 }),env)
 const original={raw1:'菠萝，菠萝 二胡 茄子',raw2:'菠萝 书柜，书柜 玫瑰、苹果 橡皮毛衣 樱桃 苹果',q:['0','0','0','1'],hidden:false,math:['对','错','错','对'],times:[25000,20000,60000,40000]}
-const payload={raw1:'苹果，苹果 钢琴 熊猫',raw2:'苹果 铅笔，铅笔 帽子、梨子 兔子西瓜 吉他 梨子',q:['0','0','0','1'],hidden:false,math:['对','错'],times:[6500,3200,10500,6000],turns:Array(4).fill('manual')}
+const payload={raw1:'苹果，苹果 钢琴 熊猫',raw2:'苹果 铅笔，铅笔 帽子、梨子 兔子西瓜 吉他 梨子',q:['0','0','0','1'],hidden:false,math:['对','错','对'],times:[6500,3200,10500,6000],turns:Array(4).fill('manual')}
 const ownerReport=async()=> (await req('manage',null,owner)).json()
 assert.equal((await req('manage')).status,401)
 assert.equal((await req('export')).status,401)
 assert.equal((await req('export',null,{...owner,'oai-authenticated-user-email':'other@sites.test'})).status,403)
-assert.equal((await req('start',{consent:false,version:2})).status,400)
+assert.equal((await req('start',{consent:false,version:3})).status,400)
+assert.equal((await req('start',{consent:true,version:2})).status,409)
+const v2={...payload,math:['对','错'],token:twoID,raw1:'苹果梨子熊猫',raw2:'苹果'}
+assert.deepEqual(await (await req('submit',v2)).json(),{ok:true,surpassed:null})
+assert.equal((await ownerReport()).two,1)
+assert.deepEqual(score({...v2,version:2}).a,[])
+const joined=score({...v2,version:3,math:payload.math,arm:'A'})
+assert.deepEqual(joined.a,['苹果','熊猫'])
+assert.equal(joined.newly.length,0)
+assert.deepEqual(joined.old,['苹果'])
+assert.equal(joined.flags.length,1)
+const separated=score({...payload,version:3,arm:'A',raw1:'苹果  梨子、熊猫，钢琴\n吉他',raw2:'苹果！帽子帽子、梨子'})
+assert.deepEqual(separated.a,['苹果','熊猫','钢琴','吉他'])
+assert.deepEqual(separated.newly,['帽子'])
+assert.deepEqual(separated.err,['梨子'])
+assert.equal(separated.flags.length,0)
+for(const word of ['小熊猫','苹果汁','围斤','西瓜汁']){
+ const test=score({...payload,version:3,arm:'A',raw1:word,raw2:'无'})
+ assert.equal(test.a.length,0)
+}
+assert.equal(score({...payload,version:3,arm:'A',raw1:'，；、'}).problems.length,1)
+assert.equal(score({...payload,version:3,arm:'A',raw1:'',q:['1','0','0','1']}).problems.length,0)
+assert.equal(score({...payload,version:3,arm:'A',raw1:'',q:['2','0','0','1']}).problems.length,1)
+const order={formal:[],pilot:[]}
+for(let i=0;i<12;i++)for(const cohort of ['formal','pilot']){
+ const {token,cues}=await(await req('start?cohort='+cohort,{version:3,consent:true})).json()
+ const chosen=sqlite.prepare('SELECT arm FROM responses WHERE token=?').get(token).arm
+ order[cohort].push(chosen)
+ assert.deepEqual(cues,chosen==='B'?['动物','文具','水果','服饰','乐器']:[])
+ assert.equal((await req('exit?cohort='+cohort,{token})).status,200)
+ if(i%4===3)assert.equal(order[cohort].slice(-4).sort().join(''),'AABB')
+}
 const samples=[]
 for(let i=0;i<4;i++){
- const s=await(await req('start',{consent:true,version:2})).json()
+ const s=await(await req('start',{consent:true,version:3})).json()
  assert.equal(s.words.length,10)
  const arm=i%2===0?'A':'B'
  const rec={...payload,token:s.token,q:['0','0','0',arm==='B'?'0':'1']}
@@ -45,6 +80,8 @@ for(let i=0;i<4;i++){
 const a=samples[0],b={...samples[1],times:[25042,15020,60052,40051],turns:Array(4).fill('auto')}
 assert.equal((await req('submit',{...a,turns:b.turns})).status,400)
 assert.equal((await req('submit',{...a,math:original.math})).status,400)
+assert.equal((await req('submit',{...a,math:['对','错','']})).status,400)
+assert.equal((await req('submit',{...a,math:['对','错']})).status,400)
 assert.equal((await req('submit',{...original,token:originalID})).status,200)
 assert.equal((await ownerReport()).legacy,1)
 assert.equal((await ownerReport()).n,0)
@@ -63,11 +100,12 @@ assert.equal((await req('submit',samples[3])).status,409)
 assert.equal((await ownerReport()).n,3)
 assert.equal((await ownerReport()).groups[0].eligible,1)
 assert.equal((await(await req('manage?cohort=pilot',null,owner)).json()).n,0)
-assert.equal((await req('start',{consent:true,version:2})).status,409)
+assert.equal((await req('start',{consent:true,version:3})).status,409)
 const exportFile=await req('export',null,owner)
 assert.equal(exportFile.status,200)
 mkdirSync('work',{recursive:true})
 writeFileSync('work/check.xlsx',new Uint8Array(await exportFile.arrayBuffer()))
+writeFileSync('work/two.xlsx',new Uint8Array(await(await req('export?version=2',null,owner)).arrayBuffer()))
 writeFileSync('work/old.xlsx',new Uint8Array(await (await req('export?version=1',null,owner)).arrayBuffer()))
 // The feedback compares only earlier completed answers in this version and cohort.
 // Accelerate the local clock so distinct, reproducible submission times are used.
@@ -84,7 +122,7 @@ try {
  ]
  let retry
  for(const [raw1,raw2,expected] of examples){
-  const {token}=await (await req('start?cohort=pilot',{consent:true,version:2})).json()
+  const {token}=await (await req('start?cohort=pilot',{consent:true,version:3})).json()
   localNow+=28000
   const r=await req('submit?cohort=pilot',{...payload,raw1,raw2,token})
   assert.equal(r.status,200)
@@ -96,6 +134,13 @@ try {
  assert.equal((await (await req('manage?cohort=pilot',null,owner)).json()).n,5)
  assert.equal((await ownerReport()).n,3)
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM responses WHERE payload LIKE '%surpassed%'").get().n,0)
+ const next=await(await req('start?cohort=pilot',{consent:true,version:3})).json()
+ localNow+=180000
+ const late=await req('submit?cohort=pilot',{...b,token:next.token,math:['对','','']})
+ assert.equal(late.status,200)
+ const groups=(await(await req('manage?cohort=pilot',null,owner)).json()).groups
+ assert.ok(groups.some(g=>g.flagged>0))
+ assert.equal((await req('export?version=4',null,owner)).status,400)
 } finally { Date.now=clock }
-console.log('OK: old separate, manual, auto and mixed timings, A+B, exclusion, isolation, pause/resume, quota, roles, duplicate, time, export, feedback (first, ties, retry, 0–100%)')
+console.log('OK: v1/v2/v3 separate, balanced blocks, three sums, blank/IME cases, split and duplicate scoring, manual, auto and mixed timings, A+B, exclusion, isolation, pause/resume, quota, roles, duplicate, time, export, feedback (first, ties, retry, 0–100%)')
 sqlite.close()

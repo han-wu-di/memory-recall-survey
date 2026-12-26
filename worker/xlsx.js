@@ -1,7 +1,6 @@
 import {zipSync,strToU8} from 'fflate'
 import prompts from '../app/content.json'
-import current from './material.json'
-import original from './original.json'
+import {CURRENT,protocol} from './protocol.js'
 
 const ns='http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -30,28 +29,28 @@ function sheet(rows,widths,filter=true) {
  return '<worksheet xmlns="'+ns+'"><dimension ref="A1:'+last+'"/><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/><cols>'+cols+'</cols><sheetData>'+body+'</sheetData>'+(filter?'<autoFilter ref="A1:'+last+'"/>':'')+'</worksheet>'
 }
 const stamp=t=>new Date(t+28800000).toISOString().slice(0,19).replace('T',' ')
-export function workbook(rows,groups,cohort,now,version=2) {
- const isOld=version===1,material=isOld?original:current,spec=isOld?original:prompts
+export function workbook(rows,groups,cohort,now,version=CURRENT) {
+ const isOld=version===1,material=protocol(version),spec=material
  const kind=cohort==='formal'?'正式问卷':'预测试'
  const raw=[['答卷编号','第一轮原文','第二轮原文','Q5 空栏说明','Q6 借助帮助','Q7 中断','Q8 看到类别名',...spec.math.map((_,i)=>'心算 '+(i+1)),'心算正确数','页面曾隐藏','学习秒数','心算秒数','第一轮秒数','第二轮秒数','提交时间（北京时间）','学习翻页','心算翻页','第一轮翻页','第二轮翻页','词表词数']]
  const marks=[['答卷编号','分组','建议纳入','第一轮正确数','第二轮新增正确数','两轮累计正确数','第二轮错词数','新增类别数','排除原因','复核标记','第一轮正确词','第二轮新增正确词','第二轮错词','两轮重复正确词','新增类别']]
  rows.forEach((r,i)=>{
-   const id=(isOld?'旧':'')+(cohort==='formal'?'F':'P')+String(i+1).padStart(4,'0')
-   raw.push([id,r.raw1,r.raw2,...r.q.map((v,j)=>prompts.check[j][Number(v)+1]),...r.math,r.math.filter((v,j)=>v===material.key[j]).length,r.hidden?'是':'否',...r.times.map(ms=>ms/1000),stamp(r.submitted),...(r.turns??spec.secs.map(()=>'auto')).map(v=>v==='manual'?'手动':'到时'),material.words.length])
+   const id=(isOld?'旧':version===CURRENT?'V3-':'')+(cohort==='formal'?'F':'P')+String(i+1).padStart(4,'0')
+   raw.push([id,r.raw1,r.raw2,...r.q.map((v,j)=>version===CURRENT&&j===0&&v==='0'?'无空栏（自动确认）':prompts.check[j][Number(v)+1]),...r.math,r.math.filter((v,j)=>v===material.key[j]).length,r.hidden?'是':'否',...r.times.map(ms=>ms/1000),stamp(r.submitted),...(r.turns??spec.secs.map(()=>'auto')).map(v=>v==='manual'?'手动':'到时'),material.words.length])
    marks.push([id,r.arm,r.problems.length?'否':'是',r.a.length,r.newly.length,r.a.length+r.newly.length,r.err.length,r.cat.length,...[r.problems,r.flags,r.a,r.newly,r.err,r.old,r.cat].map(a=>a.join('、'))])
  })
  const summary=[['组别','已提交','建议纳入','建议排除','纳入中有标记','平均首轮正确数','平均新增正确数','平均二轮错词数','平均新增类别数'],...groups.map(g=>[g.arm==='A'?'A · 无提示':'B · 有提示',g.n,g.eligible,g.n-g.eligible,g.flagged,g.first,g.extra,g.mistakes,g.categories])]
- const notes=[['统计说明',kind+'　·　'+material.words.length+' 词　·　词语记忆小任务'],
+ const notes=[['统计说明',kind+'　·　'+material.words.length+' 词　·　'+spec.math.length+' 道口算　·　词语记忆小任务'],
  ['导出范围',stamp(now)+'（北京时间）。共 '+rows.length+' 份完整提交，预测试与正式问卷分开保存。'],
  ['分析单位','一个编号对应一名提交者。用答卷编号关联原始回答与计分明细。原始回答页不含后台分组。'],
  ['主要指标','每人第二轮首次写对的原词数。相同词只计一次，排除第一轮已写对的词。比较 B 组均值减 A 组均值。'],
  ['汇总范围','均值只统计建议纳入的答卷，空白均值表示暂无可计入答卷。每次导出时重新计算，修改表格后请自行重算。'],
  ['排除与标记','Q5 漏答或空栏未说明、Q6 使用帮助均标为建议排除。切屏、心算'+(isOld?'少于 3 道':'未全部作答')+'、提示自报不符等先保留并复核。'],
- ['计分复核','“无”和已解释的空栏记零。连写且可完整拆成双字原词则拆分。错别字、同义词不计正确。缺失行的数值仅供核对，不纳入均值。'],
+ ['计分复核',version===CURRENT?'“无”和已说明的空栏按零计。偶数个连续汉字每两字一项，正确词逐项计分。连写含表外词、字数异常等需对照原文复核，确认后重新统计。':'“无”和已解释的空栏记零。连写且可完整拆成双字原词则拆分。错别字、同义词不计正确。缺失行的数值仅供核对，不纳入均值。'],
  ['错词与类别','错词为第二轮不同表外词。新增类别要求第一轮未答对该类任何词，第二轮首次写对该类原词。'],
- ['计时',isOld?'固定计时 25、20、60、40 秒。不要与 10 词版合并分析。':'四页时限为 '+spec.secs.join('、')+' 秒。允许手动提前翻页，超过上限 1.5 秒标记延迟。比较两组实际时长，尤其是第二轮。不要与 16 词版合并。'],
+ ['计时',isOld?'固定计时 25、20、60、40 秒。不要与 10 词版合并分析。':'四页时限为 '+spec.secs.join('、')+' 秒。允许手动提前翻页，超过上限 1.5 秒标记延迟。比较两组实际时长，尤其是第二轮。不同口算题数或词数的版本分开分析。'],
  ['心算题',spec.math.map((x,i)=>x+'（'+material.key[i]+'）').join('，')],
- ...prompts.check.map((v,i)=>['Q'+(i+5),v[0]]),...Object.entries(material.cats).map(([c,w])=>[c,w.join('、')])]
+ ...prompts.check.map((v,i)=>['Q'+(i+5),i===0&&version===CURRENT?'仅在留空时询问空栏原因':v[0]]),...Object.entries(material.cats).map(([c,w])=>[c,w.join('、')])]
  const sheets=[
  ['分组汇总',sheet(summary,[19,13,14,14,18,18,19,19,19],false)],
  ['原始回答',sheet(raw,[15,48,48,32,20,15,21,...spec.math.map(()=>12),16,16,14,14,16,16,26,14,14,16,16,14])],
