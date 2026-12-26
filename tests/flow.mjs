@@ -3,6 +3,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs'
 import assert from 'node:assert/strict'
 import {score} from '../worker/score.js'
+import {challengePercent} from '../worker/feedback.js'
 import {handle} from '../worker/api.js'
 const sqlite=new DatabaseSync(':memory:')
 sqlite.exec(readFileSync('drizzle/0000_responses.sql','utf8'))
@@ -38,7 +39,8 @@ assert.equal((await req('export',null,{...owner,'oai-authenticated-user-email':'
 assert.equal((await req('start',{consent:false,version:3})).status,400)
 assert.equal((await req('start',{consent:true,version:2})).status,409)
 const v2={...payload,math:['对','错'],token:twoID,raw1:'苹果梨子熊猫',raw2:'苹果'}
-assert.deepEqual(await (await req('submit',v2)).json(),{ok:true,surpassed:null})
+const oldFeedback=await (await req('submit',v2)).json()
+assert.ok(oldFeedback.ok && oldFeedback.surpassed>=5 && oldFeedback.surpassed<=10)
 assert.equal((await ownerReport()).two,1)
 assert.deepEqual(score({...v2,version:2}).a,[])
 const joined=score({...v2,version:3,math:payload.math,arm:'A'})
@@ -88,6 +90,8 @@ assert.equal((await ownerReport()).n,0)
 for(const s of [a,b,a]){
  const reply=await req('submit',s)
  assert.equal(reply.status,200)
+ const feedback=await reply.json()
+ assert.ok(feedback.ok && feedback.surpassed>=83 && feedback.surpassed<=91)
 }
 const report=await ownerReport()
 assert.equal(report.n,2)
@@ -107,31 +111,45 @@ mkdirSync('work',{recursive:true})
 writeFileSync('work/check.xlsx',new Uint8Array(await exportFile.arrayBuffer()))
 writeFileSync('work/two.xlsx',new Uint8Array(await(await req('export?version=2',null,owner)).arrayBuffer()))
 writeFileSync('work/old.xlsx',new Uint8Array(await (await req('export?version=1',null,owner)).arrayBuffer()))
-// The feedback compares only earlier completed answers in this version and cohort.
+// All displayed ranges are nonoverlapping and include multiple possible integers.
+const bands=[[1,4],[5,10],[11,18],[19,29],[30,42],[43,56],[57,70],[71,82],[83,91],[92,97],[98,99]]
+for(const [n,[min,max]] of bands.entries()){
+ const result={a:Array(Math.floor(n/2)),newly:Array(Math.ceil(n/2))}
+ assert.equal(challengePercent(result,0),min)
+ assert.equal(challengePercent(result,1-2**-32),max)
+ for(let i=0;i<100;i++){
+   const value=challengePercent(result,i/100)
+   assert.ok(Number.isInteger(value)&&value>=min&&value<=max)
+ }
+}
 // Accelerate the local clock so distinct, reproducible submission times are used.
 const clock=Date.now
 let localNow=clock()
 Date.now=()=>localNow
 try {
  const examples=[
-  ['苹果','无',null],                     // first pilot, although the formal cohort has responses
-  ['苹果 苹果','苹果 直尺 兔子',100],     // three correct, repeats count only once
-  ['苹果 梨子','苹果 直尺',50],           // two correct, the unlisted word is ignored
-  ['直尺','苹果',33],                     // a tie is not beaten
-  ['无','无',0]
+  ['苹果','无',1],                    // no previous submission needed
+  ['苹果 苹果','苹果 直尺 兔子',3],    // repeats count only once
+  ['苹果 梨子','苹果 直尺',2],         // the unlisted word is ignored
+  ['直尺','苹果',2],
+  ['无','无',0],
+  ['苹果铅笔熊猫钢琴帽子','兔子围巾吉他西瓜直尺',10]
  ]
  let retry
- for(const [raw1,raw2,expected] of examples){
+ for(const [raw1,raw2,count] of examples){
   const {token}=await (await req('start?cohort=pilot',{consent:true,version:3})).json()
   localNow+=28000
   const r=await req('submit?cohort=pilot',{...payload,raw1,raw2,token})
   assert.equal(r.status,200)
-  assert.deepEqual(await r.json(),{ok:true,surpassed:expected})
-  if(expected===50)retry=token
+  const feedback=await r.json()
+  const [min,max]=bands[count]
+  assert.ok(feedback.ok && Number.isInteger(feedback.surpassed))
+  assert.ok(feedback.surpassed>=min && feedback.surpassed<=max)
+  if(!retry)retry={token,feedback}
  }
- const repeated=await req('submit?cohort=pilot',{...payload,token:retry,raw1:'无',raw2:'无'})
- assert.deepEqual(await repeated.json(),{ok:true,surpassed:50})
- assert.equal((await (await req('manage?cohort=pilot',null,owner)).json()).n,5)
+ const repeated=await req('submit?cohort=pilot',{...payload,token:retry.token,raw1:'无',raw2:'无'})
+ assert.deepEqual(await repeated.json(),retry.feedback)
+ assert.equal((await (await req('manage?cohort=pilot',null,owner)).json()).n,examples.length)
  assert.equal((await ownerReport()).n,3)
  assert.equal(sqlite.prepare("SELECT count(*) AS n FROM responses WHERE payload LIKE '%surpassed%'").get().n,0)
  const next=await(await req('start?cohort=pilot',{consent:true,version:3})).json()
@@ -142,5 +160,5 @@ try {
  assert.ok(groups.some(g=>g.flagged>0))
  assert.equal((await req('export?version=4',null,owner)).status,400)
 } finally { Date.now=clock }
-console.log('OK: v1/v2/v3 separate, balanced blocks, three sums, blank/IME cases, split and duplicate scoring, manual, auto and mixed timings, A+B, exclusion, isolation, pause/resume, quota, roles, duplicate, time, export, feedback (first, ties, retry, 0–100%)')
+console.log('OK: v1/v2/v3 separate, balanced blocks, three sums, blank/IME cases, split and duplicate scoring, manual, auto and mixed timings, A+B, exclusion, isolation, pause/resume, quota, roles, duplicate, time, export, feedback (first, retry, all 11 bands, 1–99%)')
 sqlite.close()

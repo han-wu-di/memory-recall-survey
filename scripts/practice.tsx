@@ -1,9 +1,10 @@
-import {useRef,useState} from 'react'
+import {useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import Task,{type Data,type Practice} from '../app/task'
 import D from '../app/content.json'
 import M from '../worker/material.json'
 import {score} from '../worker/score'
+import {challengePercent} from '../worker/feedback'
 
 type Review=ReturnType<typeof score> & Data & {arm:string}
 
@@ -12,7 +13,6 @@ function Offline() {
  const [manual,setManual]=useState(false)
  const [arm,setArm]=useState('')
  const [record,show]=useState<Review|null>(null)
- const counts=useRef<number[]>(Array(M.words.length+1).fill(0))
  function reset(other=false){
    setArm(other?(record?.arm==='A'?'B':'A'):'')
    setManual(other);show(null);setSession(i=>i+1)
@@ -26,12 +26,8 @@ function Offline() {
   },
   submit(data,q,selected){
     const result=score({...data,times:manual?[0,0,0,0]:data.times,q,version:D.version,arm:selected})
-    const n=result.a.length+result.newly.length
-    const before=counts.current.reduce((a,v)=>a+v,0)
-    const lower=counts.current.slice(0,n).reduce((a,v)=>a+v,0)
-    counts.current[n]++
     show({...data,arm:selected,...result})
-    return before?Math.floor(100*lower/before):null
+    return challengePercent(result)
   },
   settings:<>
     <p className="fine">仅供本地试填，回答不会上传或保存。</p>
@@ -42,7 +38,7 @@ function Offline() {
     </div></details>
   </>,
   result:record&&<div className="report">
-    <p className="note">本地试填。以下是本次计分，排名只与本页此前的试填比较。</p>
+    <p className="note">本地试填 · 本次计分</p>
     <dl>
      {[
       ['本次分支',record.arm==='A'?'A 无提示':'B 有提示'],

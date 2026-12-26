@@ -11,7 +11,7 @@ function Choice({name,v,label,required=true}:{name:string,v:string,label:string,
 }
 export type Practice={
  manual:boolean, settings:React.ReactNode, result:React.ReactNode,
- start:()=>Session, submit:(data:Data,q:string[],arm:string)=>number|null, reset:()=>void
+ start:()=>Session, submit:(data:Data,q:string[],arm:string)=>number, reset:()=>void
 }
 export default function Task({pilot,practice}:{pilot:boolean,practice?:Practice}) {
  const manual=!!practice?.manual
@@ -22,7 +22,7 @@ export default function Task({pilot,practice}:{pilot:boolean,practice?:Practice}
  const [step,move]=useState(1), [busy,working]=useState(false), [error,msg]=useState('')
  const [state,status]=useState(practice?'open':'loading'), [loaded,setLoaded]=useState(0)
  const [left,setLeft]=useState(0)
- const [surpassed,setSurpassed]=useState<number|null>()
+ const [surpassed,setSurpassed]=useState<number>()
  const session=useRef<Session|null>(null), data=useRef<Data>(make()), text=useRef<HTMLTextAreaElement>(null)
  const h=useRef<HTMLHeadingElement>(null),sending=useRef(false)
  const [compact,shrink]=useState(false)
@@ -142,7 +142,7 @@ export default function Task({pilot,practice}:{pilot:boolean,practice?:Practice}
      return
    }
    msg('');sending.current=true;working(true)
-   const ok=await send<{ok:boolean,surpassed?:number|null}>('submit',{token:session.current.token,...data.current,q})
+   const ok=await send<{ok:boolean,surpassed?:number}>('submit',{token:session.current.token,...data.current,q})
    sending.current=false;working(false)
    if(ok?.ok){
      setSurpassed(ok.surpassed)
@@ -156,7 +156,7 @@ export default function Task({pilot,practice}:{pilot:boolean,practice?:Practice}
   session.current=null;data.current=make();msg('');move(0)
  }
  const labels=['已退出',D.title,'记住这些词','判断对错','第一轮回忆','第二轮回忆','答题确认',practice?'试填完成':'已成功提交']
- const landing=step===1,finished=step===7||step===0,ranked=step===7&&surpassed!==undefined
+ const landing=step===1,finished=step===7||step===0,ranked=step===7&&typeof surpassed==='number'
  return <div className={'shell survey '+(landing?'recruit':ranked?'welcome ranked':finished?'welcome':compact?'activity compact':'activity')}>
     {!landing&&!finished&&<header>
       <button className="circle" aria-label="退出问卷" type="button" onClick={exit} disabled={busy}>
@@ -248,12 +248,10 @@ export default function Task({pilot,practice}:{pilot:boolean,practice?:Practice}
 }
 function Clock(){return <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" fill="none" strokeWidth="1.8" strokeLinecap="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 6v6l4 2"/></svg>}
 
-function Achievement({surpassed}:{surpassed:number|null}){
- const art=surpassed===null||surpassed>=80?'/champ.webp':surpassed>=40?'/cool.webp':'/cheer.webp'
+function Achievement({surpassed}:{surpassed:number}){
+ const art=surpassed>=80?'/champ.webp':surpassed>=40?'/cool.webp':'/cheer.webp'
  return <div className="achievement">
    <img alt="" src={art} width="640" height="426" fetchPriority="high"/>
-   <p className="placement">{surpassed===null?
-    <>你是第<strong>1</strong>个完成挑战的人</>:
-    <>你超过了<strong>{surpassed}<span>%</span></strong>的人</>}</p>
+   <p className="placement">你领先了<strong>{surpassed}<span>%</span></strong>的挑战者</p>
  </div>
 }

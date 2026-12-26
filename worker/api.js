@@ -1,6 +1,7 @@
 import {CURRENT, protocol} from './protocol.js'
 import content from '../app/content.json'
 import {score} from './score.js'
+import {challengePercent} from './feedback.js'
 import {workbook} from './xlsx.js'
 
 const material=protocol(CURRENT)
@@ -50,20 +51,18 @@ export async function results(db,cohort,version=CURRENT) {
  }
  return all.sort((a,b)=>a.submitted-b.submitted)
 }
-// The comparison is computed after the save, and never stored with research data.
-async function receipt(db,cohort,row) {
+// Derive the draw from the first 32 random bits of this attempt's UUID.
+// A retry uses the same saved answers and draw without storing a display score.
+function receipt(cohort,token,row) {
  const body={ok:true}
  if(row.version>=2) {
    try {
      const own=score({...JSON.parse(row.payload),arm:row.arm,version:row.version})
-     const total=own.a.length+own.newly.length
-     const previous=(await results(db,cohort,row.version)).filter(r=>r.submitted<row.submitted)
-     const lower=previous.filter(r=>r.a.length+r.newly.length<total).length
-     // Nonempty comparisons count ties in the denominator only. null means first.
-     body.surpassed=previous.length?Math.floor(100*lower/previous.length):null
+     const draw=Number.parseInt(token.slice(0,8),16)/2**32
+     body.surpassed=challengePercent(own,draw)
    } catch {
-     // A missing comparison must not make a saved response look unsubmitted.
-     console.warn('Comparison unavailable for saved response')
+     // Never report a failed submission after a successful save.
+     console.warn('Challenge feedback unavailable for saved response')
    }
  }
  return json(body,200,{'Set-Cookie':completeCookie(cohort)})
@@ -123,7 +122,7 @@ export async function handle(req,env) {
     const find=()=>db.prepare('SELECT started,submitted,version,arm,payload FROM responses WHERE token=? AND cohort=?').bind(x.token,cohort).first()
     const item=await find()
     if(!item)return error(expired,410)
-    if(item.submitted)return receipt(db,cohort,item)
+    if(item.submitted)return receipt(cohort,x.token,item)
     if(isDone(req))return error('此浏览器已完成过本实验。',409)
     const payload=parseAnswers(x,item.version)
     if(!payload)return error('填写内容不完整，请检查确认项。')
@@ -133,9 +132,9 @@ export async function handle(req,env) {
     // Quota, pause and idempotency are enforced by one atomic update.
     const saved=JSON.stringify(payload)
     const changed=await db.prepare('UPDATE responses SET submitted=?2,payload=?3 WHERE token=?4 AND cohort=?1 AND submitted IS NULL AND EXISTS (SELECT 1 FROM ('+settingsSQL+') AS s WHERE s.paused=0 AND (responses.version<'+CURRENT+' OR s.n<s.quota))').bind(cohort,now,saved,x.token).run()
-    if(changed.meta.changes===1)return receipt(db,cohort,{...item,submitted:now,payload:saved})
+    if(changed.meta.changes===1)return receipt(cohort,x.token,{...item,submitted:now,payload:saved})
     const existing=await find()
-    if(existing?.submitted)return receipt(db,cohort,existing)
+    if(existing?.submitted)return receipt(cohort,x.token,existing)
     return error(unavailable+' 本次未收录。',409)
   }
   if(path!=='/api/manage'&&path!=='/api/export')return error('没有这一页',404)
