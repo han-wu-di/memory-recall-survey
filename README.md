@@ -1,0 +1,60 @@
+# 词语记忆挑战
+
+<p align="center"><img src="public/memory.webp" width="480" alt="漫画大脑发起记忆挑战"></p>
+
+给人第二次回忆的机会时，看到“动物”“乐器”这样的类别名，能不能帮助他们想起更多漏掉的词？这份中文网络问卷用两轮回忆、随机分组和一次简短的口算任务来检验这个问题。
+
+**快速试填**　下载 [ZIP 压缩包](https://github.com/han-wu-di/memory-recall-survey/releases/latest/download/memory-recall-survey.zip) 并解压，直接用浏览器打开 [offline/index.html](offline/index.html)。离线版可切换实验分支、逐页检查题目和查看计分明细，回答不会上传。仓库包含题库和答案，正式招募时请给参与者发送你部署的问卷地址。
+
+## 实验流程
+
+| 环节 | 参与者要做的事 | 时间上限 |
+| --- | --- | --- |
+| 记词 | 看 10 个常用词，共 5 类，每类 2 个 | 25 秒 |
+| 口算 | 判断两道简单加减法的对错 | 15 秒 |
+| 第一轮回忆 | 写出能想起的原词，顺序不限 | 60 秒 |
+| 第二轮回忆 | 补写上一轮遗漏的原词。A 组无提示，B 组看到类别名 | 40 秒 |
+
+四个计时环节都可手动点“下一步”，到时自动翻页。系统记录实际用时和翻页方式，最后收集四项作答确认。
+
+主要指标为第二轮新增的正确词数。同一轮重复填写只计一次，第一轮已写对的词不再计入第二轮新增数。后台按组汇总，导出的原始回答可用于复核自动分词。
+
+提交后的趣味百分比按两轮累计正确词数计算。同一批次此前提交的人当中，得分严格低于本人的人数占比向下取整，首位提交者会看到单独的完成提示。这个百分比不计入实验分析。
+
+## 在线版
+
+| 地址 | 用途 |
+| --- | --- |
+| `/` | 正式填写，默认收满 60 份停收 |
+| `/pilot` | 预测试，默认收满 10 份停收，单独统计 |
+| `/admin` | 研究者查看汇总、设置收卷目标、暂停收卷及导出 Excel |
+
+工作簿包含分组汇总、原始回答、计分明细和填写说明。旧版 16 词答卷按原规则单独导出。源码包不含任何实际答卷、部署账号或数据库文件。
+
+## 在本地运行
+
+使用 Node.js 24 和 npm。项目使用 React、Vinext、Cloudflare Workers 和 D1。先在仓库根目录安装依赖并构建。
+
+```sh
+npm run install:ci
+npm run typecheck
+npm test
+npm run build
+```
+
+首次运行时，在空的本地数据库上依次执行以下两条迁移命令。已执行过的迁移无需重复执行。
+
+```sh
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_responses.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0001_version.sql
+```
+
+运行 `npm start`，打开终端显示的本地地址。测试使用独立的内存数据库，覆盖随机分组后的两种流程、计时、重复提交、收卷配额、权限、排名及工作簿导出。
+
+## 部署与数据管理
+
+- 在线收卷需要有后端和 D1 数据库的运行环境。GitHub Pages 可托管离线演示，无法直接运行收卷接口。
+- 在 Sites 部署时，为自己的项目绑定名为 `DB` 的 D1 数据库，使用自己的站点标识，并设置服务端密钥 `OWNER_EMAIL`。公开包中的 `.openai/hosting.json` 只保留数据库绑定名。
+- 管理页依赖 Sites 验证后的登录身份。默认本地环境没有站点所有者身份。迁移到其他平台时，应使用该平台的可信登录验证，避免信任来自客户端的身份头。
+- 题面位于 [app/content.json](app/content.json)，材料与答案位于 [worker/material.json](worker/material.json)，计分逻辑位于 [worker/score.js](worker/score.js)。调整实验材料后请分开统计不同版本。
+- 同一会话重复提交只保存一次。浏览器完成标记无法跨设备识别同一人。收卷结束后按参与说明管理原始数据和导出副本。
